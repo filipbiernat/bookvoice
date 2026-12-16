@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from bookvoice.epub import EpubError, extract_document, parse_epub
+from bookvoice.text import SCENE_BREAK, split_scenes
 
 from .conftest import COVER_BYTES, OPF, write_epub
 
@@ -239,7 +240,13 @@ def test_parse_epub_merges_multiple_leading_front_matter_sections(
     assert [c.index for c in book.chapters] == [1, 2]
     assert [c.title for c in book.chapters] == ["Wprowadzenie", "Rozdział 1 - Start"]
     assert book.chapters[0].spoken_title == ""
-    assert book.chapters[0].paragraphs == ("Jane Doe", "TEST BOOK", "Dla Wandy", "Motto książki.")
+    assert book.chapters[0].paragraphs == (
+        "Jane Doe",
+        "TEST BOOK",
+        SCENE_BREAK,
+        "Dla Wandy",
+        "Motto książki.",
+    )
     assert book.chapters[1].spoken_title == "Rozdział 1. Start."
 
 
@@ -260,3 +267,77 @@ def test_parse_epub_keeps_all_untitled_chapters_separate(tmp_path: Path, epub_fi
     book = parse_epub(write_epub(tmp_path / "all_untitled.epub", epub_files))
     assert [c.title for c in book.chapters] == ["Część 1", "Część 2", "Część 3"]
     assert all(c.spoken_title == "" for c in book.chapters)
+
+
+# ---------------------------------------------------------------------------
+# Scene breaks
+# ---------------------------------------------------------------------------
+def _doc(body: str) -> str:
+    return f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        "<hr/>",
+        "<hr>",
+        "<p>* * *</p>",
+        "<p class='centered'>***</p>",
+        "<h3>#</h3>",
+        "<p>&#9674;</p>",
+        "<div class='scene-break'><img src='ornament.png'/></div>",
+        "<p class='calibre_sectionbreak'>&#160;</p>",
+        "<p>&#160;</p>",
+    ],
+)
+def test_scene_break_markers_are_detected(separator: str) -> None:
+    title, paragraphs = extract_document(
+        _doc(f"<h1>Chapter 1</h1><p>Kraków.</p><p>Noc.</p>{separator}<p>Moskwa.</p>")
+    )
+    assert title == "Chapter 1"
+    assert paragraphs == ["Kraków.", "Noc.", SCENE_BREAK, "Moskwa."]
+
+
+def test_scene_break_class_keeps_text_of_marked_element() -> None:
+    _, paragraphs = extract_document(
+        _doc("<p>One.</p><p class='scene-start'>Two, years later.</p><p>Three.</p>")
+    )
+    assert paragraphs == ["One.", SCENE_BREAK, "Two, years later.", "Three."]
+
+
+def test_scene_breaks_are_collapsed_and_trimmed() -> None:
+    _, paragraphs = extract_document(
+        _doc("<h1>Title</h1><hr/><p>***</p><p>A.</p><hr/><p>* * *</p><p></p><p>B.</p><hr/>")
+    )
+    assert paragraphs == ["A.", SCENE_BREAK, "B."]
+
+
+def test_nested_blocks_and_images_are_not_scene_breaks() -> None:
+    body = "<div><p>A.</p></div><div><div><p>B.</p></div></div>"
+    _, paragraphs = extract_document(_doc(f"{body}<p><img src='x.png'/></p><p>C.</p>"))
+    assert paragraphs == ["A.", "B.", "C."]
+
+
+def test_frequent_empty_paragraphs_are_spacing_not_scene_breaks() -> None:
+    body = "".join(f"<p>Line {i}.</p><p>&#160;</p>" for i in range(10))
+    _, paragraphs = extract_document(_doc(body))
+    assert SCENE_BREAK not in paragraphs
+    assert len(paragraphs) == 10
+
+
+def test_explicit_breaks_survive_noisy_empty_paragraphs() -> None:
+    body = "".join(f"<p>Line {i}.</p><p></p>" for i in range(10)) + "<hr/><p>Next.</p>"
+    _, paragraphs = extract_document(_doc(body))
+    assert paragraphs[-2:] == [SCENE_BREAK, "Next."]
+    assert paragraphs.count(SCENE_BREAK) == 1
+
+
+def test_chapter_scene_count_and_char_count(tmp_path: Path, epub_files: dict) -> None:
+    epub_files["OEBPS/text/ch1.xhtml"] = _doc(
+        "<h2>Chapter 1</h2><p>Alpha.</p><p>* * *</p><p>Beta.</p><hr/><p>Gamma.</p>"
+    )
+    book = parse_epub(write_epub(tmp_path / "scenes.epub", epub_files))
+    chapter = book.chapters[-1]
+    assert chapter.scene_count == 3
+    assert chapter.char_count == len("Alpha.Beta.Gamma.")
+    assert split_scenes(chapter.paragraphs) == [["Alpha."], ["Beta."], ["Gamma."]]

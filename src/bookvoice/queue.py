@@ -58,6 +58,7 @@ class QueueItem:
     only: str | None = None
     chunk_chars: int = 2500
     parallel: int = 3
+    scene_pause: float = 2.0
     no_normalize: bool = False
     no_m4b: bool = False
     cover: str | None = None

@@ -14,7 +14,13 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 from .mobi import MobiConvertError, is_mobi, mobi_to_epub
-from .text import DEFAULT_HEADING_PATTERN, format_heading, normalize_whitespace, spoken_title
+from .text import (
+    DEFAULT_HEADING_PATTERN,
+    SCENE_BREAK,
+    format_heading,
+    normalize_whitespace,
+    spoken_title,
+)
 
 _CONTAINER_PATH = "META-INF/container.xml"
 _DOCUMENT_TYPES = frozenset({"application/xhtml+xml", "text/html"})
@@ -28,6 +34,19 @@ _BLOCK_TAGS = frozenset(
 )  # fmt: skip
 _SKIP_TAGS = frozenset({"head", "script", "style", "svg", "math", "noscript", "template"})
 _HAS_WORD = re.compile(r"\w")
+#: Class/role/epub:type values used by publishers for scene-break elements.
+_SCENE_BREAK_ATTR = re.compile(
+    r"scene|(?:section|space|thought|text|segment|story)[-_ ]?break|dinkus|asterism|"
+    r"ornament|separator|transition|fleuron",
+    re.IGNORECASE,
+)
+#: Longest symbol-only paragraph (``* * *``, ``~ ~ ~``, ``◊``) treated as a scene break.
+_MAX_ORNAMENT_LENGTH = 40
+#: Empty paragraphs are a common but noisy scene-break signal; they are ignored in a
+#: section where they occur more often than once per this many text paragraphs.
+_WEAK_BREAK_MIN_SPACING = 5
+_WEAK_BREAK = "\x00weak-break"
+_EMPTY_BLOCK_TAGS = frozenset({"p", "div"})
 _SECTION_LABELS = {
     "cs": "Oddíl",
     "de": "Abschnitt",
@@ -93,7 +112,12 @@ class Chapter:
 
     @property
     def char_count(self) -> int:
-        return sum(len(p) for p in self.paragraphs)
+        return sum(len(p) for p in self.paragraphs if p != SCENE_BREAK)
+
+    @property
+    def scene_count(self) -> int:
+        """Number of scenes (scene breaks + 1) in a chapter with text."""
+        return 1 + sum(1 for p in self.paragraphs if p == SCENE_BREAK)
 
 
 @dataclass(frozen=True)
@@ -122,7 +146,12 @@ class Book:
 # HTML text extraction
 # ---------------------------------------------------------------------------
 class _BlockExtractor(HTMLParser):
-    """Collects text blocks from (X)HTML, optionally splitting at TOC anchor IDs."""
+    """Collects text blocks from (X)HTML, optionally splitting at TOC anchor IDs.
+
+    Scene breaks are recorded as pseudo-blocks: :data:`SCENE_BREAK` for reliable
+    signals (``<hr/>``, ``* * *`` paragraphs, scene-break classes) and
+    ``_WEAK_BREAK`` for empty paragraphs, which are filtered later.
+    """
 
     def __init__(self, split_ids: Iterable[str] = ()) -> None:
         super().__init__(convert_charrefs=True)
@@ -131,6 +160,9 @@ class _BlockExtractor(HTMLParser):
         self._buffer: list[str] = []
         self._heading_depth = 0
         self._skip_depth = 0
+        self._emitted = 0  # text blocks emitted so far
+        self._images = 0  # images seen so far
+        self._open_blocks: list[tuple[str, int, int]] = []  # (tag, emitted, images)
 
     @property
     def blocks(self) -> list[tuple[bool, str]]:
@@ -146,8 +178,26 @@ class _BlockExtractor(HTMLParser):
                 self.sections.append((value, []))
                 return
 
+    def _add_break(self, kind: str = SCENE_BREAK) -> None:
+        self.sections[-1][1].append((False, kind))
+
+    def _scene_markup(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Record a scene break for ``<hr>`` and elements with scene-break classes."""
+        if self._skip_depth:
+            return
+        if tag == "img":
+            self._images += 1
+        marked = tag == "hr" or any(
+            key in ("class", "role", "epub:type") and value and _SCENE_BREAK_ATTR.search(value)
+            for key, value in attrs
+        )
+        if marked:
+            self._flush()
+            self._add_break()
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._maybe_split(attrs)
+        self._scene_markup(tag, attrs)
         if tag in _SKIP_TAGS:
             self._skip_depth += 1
         elif tag == "br":
@@ -157,10 +207,13 @@ class _BlockExtractor(HTMLParser):
             self._heading_depth += 1
         elif tag in _BLOCK_TAGS:
             self._flush()
+            if tag in _EMPTY_BLOCK_TAGS and not self._skip_depth:
+                self._open_blocks.append((tag, self._emitted, self._images))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # Self-closing tags (<br/>, <hr/>, <div/>) never open a scope.
         self._maybe_split(attrs)
+        self._scene_markup(tag, attrs)
         if tag == "br":
             self._buffer.append("\n")
         elif tag in _BLOCK_TAGS:
@@ -174,6 +227,17 @@ class _BlockExtractor(HTMLParser):
             self._heading_depth = max(0, self._heading_depth - 1)
         elif tag in _BLOCK_TAGS:
             self._flush()
+            if tag in _EMPTY_BLOCK_TAGS:
+                self._close_block(tag)
+
+    def _close_block(self, tag: str) -> None:
+        """Record a weak scene break when a ``<p>``/``<div>`` contained no text or image."""
+        while self._open_blocks:
+            open_tag, emitted, images = self._open_blocks.pop()
+            if open_tag == tag:
+                if emitted == self._emitted and images == self._images:
+                    self._add_break(_WEAK_BREAK)
+                return
 
     def handle_data(self, data: str) -> None:
         if not self._skip_depth:
@@ -188,6 +252,23 @@ class _BlockExtractor(HTMLParser):
         self._buffer.clear()
         if _HAS_WORD.search(text):
             self.sections[-1][1].append((self._heading_depth > 0, text))
+            self._emitted += 1
+        elif 0 < len(normalize_whitespace(text)) <= _MAX_ORNAMENT_LENGTH:
+            # Symbol-only paragraph such as "* * *", "#" or "◊": a scene break.
+            self._emitted += 1
+            self._add_break()
+
+
+def _resolve_breaks(paragraphs: Iterable[str]) -> list[str]:
+    """Collapse repeated scene breaks and drop leading/trailing ones."""
+    result: list[str] = []
+    for paragraph in paragraphs:
+        if paragraph == SCENE_BREAK and (not result or result[-1] == SCENE_BREAK):
+            continue
+        result.append(paragraph)
+    while result and result[-1] == SCENE_BREAK:
+        result.pop()
+    return result
 
 
 def _blocks_to_chapter(
@@ -196,13 +277,23 @@ def _blocks_to_chapter(
 ) -> tuple[str | None, list[str]]:
     title: str | None = None
     paragraphs: list[str] = []
+    text_blocks = sum(1 for _, raw in blocks if raw not in (SCENE_BREAK, _WEAK_BREAK))
+    weak_breaks = sum(1 for _, raw in blocks if raw == _WEAK_BREAK)
+    keep_weak = weak_breaks * _WEAK_BREAK_MIN_SPACING <= max(text_blocks, _WEAK_BREAK_MIN_SPACING)
     for is_heading, raw in blocks:
+        if raw == _WEAK_BREAK:
+            if keep_weak:
+                paragraphs.append(SCENE_BREAK)
+            continue
+        if raw == SCENE_BREAK:
+            paragraphs.append(SCENE_BREAK)
+            continue
         if is_heading and title is None:
             title = format_heading(raw.split("\n"), heading_pattern) or None
             if title:
                 continue
         paragraphs.append(normalize_whitespace(raw))
-    return title, paragraphs
+    return title, _resolve_breaks(paragraphs)
 
 
 def extract_document(
@@ -455,12 +546,13 @@ def parse_epub(
         if first_titled is not None and first_titled > 0:
             front_paragraphs: list[str] = []
             for _, _, paras in raw_chapters[:first_titled]:
-                front_paragraphs.extend(paras)
+                # Separate documents (dedication, motto, ...) are read as separate scenes.
+                front_paragraphs += [SCENE_BREAK, *paras]
             chapters.append(
                 Chapter(
                     1,
                     _intro_label(language),
-                    tuple(front_paragraphs),
+                    tuple(_resolve_breaks(front_paragraphs)),
                     announce_title=False,
                 )
             )
@@ -474,7 +566,7 @@ def parse_epub(
                 Chapter(
                     index,
                     resolved_title or f"{section_label} {index}",
-                    tuple(paras),
+                    tuple(_resolve_breaks(paras)),
                     announce_title=titled,
                 )
             )

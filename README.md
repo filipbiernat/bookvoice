@@ -20,6 +20,8 @@ neural voices. **bookvoice** reads the book's chapters, synthesises them with
   Calibre's `ebook-convert`, plus a standalone `mobi2epub` command.
 - Picks a default voice from the book's language (400+ voices, 100+ languages).
 - Smart text chunking at sentence boundaries, natural pauses between parts.
+- **Scene breaks** (`* * *`, `<hr/>`, ornaments, scene-break classes) become an
+  audible pause (2 s by default, `--scene-pause`), like in professional audiobooks.
 - Parallel synthesis with automatic retries; **interrupted runs resume** where they
   stopped.
 - Persistent **conversion queue** (`bookvoice queue`) — add books or Calibre
@@ -155,6 +157,7 @@ Queue state is stored in `~/.bookvoice/queue.json` (override with `--queue FILE`
 | `--cover IMAGE`         | from book               | Override the cover (`.jpg`/`.png`).                           |
 | `--parallel N`          | `3`                     | Concurrent TTS requests.                                      |
 | `--chunk-chars N`       | `2500`                  | Maximum characters per TTS request.                           |
+| `--scene-pause SEC`     | `2`                     | Silence at scene breaks (`* * *`, `<hr/>`); `0` disables.     |
 | `--no-normalize`        | –                       | Skip loudness normalisation.                                  |
 | `--no-m4b`              | –                       | Produce chapter MP3s only.                                    |
 | `--background`          | –                       | Run detached in the background, logging to `bookvoice.log`.   |

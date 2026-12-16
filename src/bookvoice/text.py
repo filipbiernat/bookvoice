@@ -14,6 +14,9 @@ DEFAULT_HEADING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+#: Sentinel paragraph marking a scene break (``***``, ``<hr/>``, ...) inside a chapter.
+SCENE_BREAK = "\u2042"  # ⁂ ASTERISM
+
 _WHITESPACE = re.compile(r"\s+")
 _SENTENCE_END = re.compile(r"[.!?…][\"'”»)\]]*\s")
 _FORBIDDEN_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -76,11 +79,25 @@ def split_long_text(text: str, limit: int) -> list[str]:
     return pieces
 
 
+def split_scenes(paragraphs: Iterable[str]) -> list[list[str]]:
+    """Split paragraphs at :data:`SCENE_BREAK` sentinels into non-empty scenes."""
+    scenes: list[list[str]] = [[]]
+    for paragraph in paragraphs:
+        if paragraph == SCENE_BREAK:
+            if scenes[-1]:
+                scenes.append([])
+        else:
+            scenes[-1].append(paragraph)
+    return [scene for scene in scenes if scene]
+
+
 def chunk_paragraphs(paragraphs: Iterable[str], limit: int) -> list[str]:
     """Group paragraphs into newline-separated chunks of at most ``limit`` characters."""
     chunks: list[str] = []
     current = ""
     for paragraph in paragraphs:
+        if paragraph == SCENE_BREAK:
+            continue
         for piece in split_long_text(paragraph, limit):
             if current and len(current) + 1 + len(piece) > limit:
                 chunks.append(current)

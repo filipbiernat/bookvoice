@@ -12,7 +12,7 @@ from . import audio
 from .epub import Book, Chapter
 from .progress import ProgressTracker
 from .tagging import tag_mp3
-from .text import chunk_paragraphs, safe_filename
+from .text import chunk_paragraphs, safe_filename, split_scenes
 from .tts import synthesize_all
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ class ConvertOptions:
     normalize: bool = True
     pause_after_title: float = 1.5
     pause_between_chunks: float = 0.5
+    pause_scene_break: float = 2.0
     pause_at_end: float = 2.0
     keep_work: bool = False
 
@@ -85,7 +86,12 @@ async def render_chapter(
 
     chapter_dir = work_dir / f"chapter_{chapter.index:04d}"
     chapter_dir.mkdir(parents=True, exist_ok=True)
-    chunks = chunk_paragraphs(chapter.paragraphs, opts.chunk_chars)
+    chunks: list[str] = []
+    scene_starts: set[int] = set()  # chunk indices that open a new scene
+    for scene in split_scenes(chapter.paragraphs):
+        if chunks:
+            scene_starts.add(len(chunks))
+        chunks += chunk_paragraphs(scene, opts.chunk_chars)
     has_spoken_title = bool(chapter.spoken_title)
     texts = [chapter.spoken_title, *chunks] if has_spoken_title else chunks
     parts = [chapter_dir / f"{i:04d}.mp3" for i in range(len(texts))]
@@ -104,14 +110,21 @@ async def render_chapter(
 
     pause_chunk = audio.make_silence(work_dir / "pause_chunk.mp3", opts.pause_between_chunks)
     pause_end = audio.make_silence(work_dir / "pause_end.mp3", opts.pause_at_end)
+    pause_scene = (
+        audio.make_silence(
+            work_dir / f"pause_scene_{opts.pause_scene_break:g}.mp3", opts.pause_scene_break
+        )
+        if scene_starts and opts.pause_scene_break > 0
+        else pause_chunk
+    )
     sequence: list[Path] = []
     body_parts = parts
     if has_spoken_title:
         pause_title = audio.make_silence(work_dir / "pause_title.mp3", opts.pause_after_title)
         sequence = [parts[0], pause_title]
         body_parts = parts[1:]
-    for part in body_parts:
-        sequence += [part, pause_chunk]
+    for i, part in enumerate(body_parts):
+        sequence += [part, pause_scene if i + 1 in scene_starts else pause_chunk]
     sequence[-1] = pause_end
 
     tmp = chapter_dir / "chapter.mp3"

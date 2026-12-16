@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import __version__, audio, doctor, mobi, pipeline, progress, queue, tts
 from .epub import Book, Chapter, Cover, EpubError, parse_epub
-from .text import DEFAULT_HEADING_PATTERN, parse_selection, safe_filename
+from .text import DEFAULT_HEADING_PATTERN, SCENE_BREAK, parse_selection, safe_filename
 
 log = logging.getLogger("bookvoice")
 
@@ -50,6 +50,22 @@ def _positive_int(value: str) -> int:
     if number <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
     return number
+
+
+def _seconds(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number of seconds: {value!r}") from None
+    if not 0 <= number <= 30:
+        raise argparse.ArgumentTypeError("must be between 0 and 30 seconds")
+    return number
+
+
+_SCENE_PAUSE_HELP = (
+    "seconds of silence at scene breaks (*** / <hr/> in the book) "
+    "(default: %(default)g; 0 = like any other paragraph)"
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -109,6 +125,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     convert.add_argument(
         "--parallel", type=_positive_int, default=3, help="concurrent TTS requests (default: 3)"
+    )
+    convert.add_argument(
+        "--scene-pause", type=_seconds, default=2.0, metavar="SECONDS", help=_SCENE_PAUSE_HELP
     )
     convert.add_argument(
         "--no-normalize", action="store_true", help="skip EBU R128 loudness normalisation"
@@ -192,6 +211,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q_add.add_argument(
         "--parallel", type=_positive_int, default=3, help="concurrent TTS requests (default: 3)"
+    )
+    q_add.add_argument(
+        "--scene-pause", type=_seconds, default=2.0, metavar="SECONDS", help=_SCENE_PAUSE_HELP
     )
     q_add.add_argument(
         "--no-normalize", action="store_true", help="skip EBU R128 loudness normalisation"
@@ -298,6 +320,8 @@ async def _check_voice(voice: str) -> None:
 def _excerpt(chapter: Chapter, chars: int) -> str:
     picked, total = [], 0
     for paragraph in chapter.paragraphs:
+        if paragraph == SCENE_BREAK:
+            continue
         picked.append(paragraph)
         total += len(paragraph)
         if total >= chars:
@@ -317,9 +341,12 @@ def cmd_info(args: argparse.Namespace) -> None:
     print(f"Cover:    {cover}")
     print(f"Chapters: {len(book.chapters)}, {sum(c.char_count for c in book.chapters):,} chars\n")
     width = len(str(len(book.chapters)))
-    print(f"{'#':>{width}}  {'chars':>8}  title")
+    print(f"{'#':>{width}}  {'chars':>8}  {'scenes':>6}  title")
     for chapter in book.chapters:
-        print(f"{chapter.index:>{width}}  {chapter.char_count:>8,}  {chapter.title}")
+        print(
+            f"{chapter.index:>{width}}  {chapter.char_count:>8,}  {chapter.scene_count:>6}  "
+            f"{chapter.title}"
+        )
 
 
 def _spawn_background(
@@ -366,6 +393,7 @@ def cmd_convert(args: argparse.Namespace) -> None:
         chunk_chars=args.chunk_chars,
         parallel=args.parallel,
         normalize=not args.no_normalize,
+        pause_scene_break=getattr(args, "scene_pause", 2.0),
         keep_work=args.keep_work,
     )
     log.info("%s - %s: %d chapter(s), voice %s", book.author, book.title, len(chapters), opts.voice)
@@ -468,6 +496,7 @@ def _convert_queue_item(item: queue.QueueItem) -> None:
         bitrate=item.bitrate,
         chunk_chars=item.chunk_chars,
         parallel=item.parallel,
+        scene_pause=item.scene_pause,
         no_normalize=item.no_normalize,
         no_m4b=item.no_m4b,
         cover=Path(item.cover) if item.cover else None,
@@ -494,6 +523,7 @@ def cmd_queue_add(args: argparse.Namespace) -> None:
             only=only_spec,
             chunk_chars=args.chunk_chars,
             parallel=args.parallel,
+            scene_pause=args.scene_pause,
             no_normalize=args.no_normalize,
             no_m4b=args.no_m4b,
             cover=cover_str,

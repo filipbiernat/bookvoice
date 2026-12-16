@@ -102,6 +102,7 @@ Ask the user to confirm or customize the following options (batch them into one 
    - **Speaking rate**: `+0%` (normal), or e.g. `-10%`, `+10%`, `+15%` (`--rate`)
    - **Bitrate**: `64k` (good speech quality & compact size), or `96k` / `128k` (`--bitrate`)
    - **Loudness normalisation**: enabled by default (EBU R128), or `--no-normalize`
+   - **Scene-break pause**: `2` s of silence at `* * *` / `<hr/>` scene breaks (`--scene-pause`, `0` disables); the `scenes` column of `bookvoice info` shows how many were detected per chapter
    - **Output directory**: default `./<Author> - <Title>`, or custom `-o "<dir>"`
    - **Custom cover**: only ask if the EPUB has no embedded cover (`--cover "<image>"`)
 
@@ -117,7 +118,7 @@ Tell the user where the sample `.mp3` files are saved so they can listen and cho
 
 Base arguments:
 ```text
-convert "<book_path>" --voice <voice> --rate <rate> --bitrate <bitrate> [--only <selection>] [--no-m4b] [--no-normalize] [-o "<output_dir>"] [--cover "<cover_path>"]
+convert "<book_path>" --voice <voice> --rate <rate> --bitrate <bitrate> [--only <selection>] [--no-m4b] [--no-normalize] [--scene-pause <seconds>] [-o "<output_dir>"] [--cover "<cover_path>"]
 ```
 
 Choose the launch mode based on the user's preference:

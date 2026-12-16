@@ -302,6 +302,7 @@ class BookvoiceApp(tk.Tk):
         self.v_cover = tk.StringVar()
         self.v_parallel = tk.StringVar(value="3")
         self.v_chunk_chars = tk.StringVar(value="2500")
+        self.v_scene_pause = tk.StringVar(value="2")
         self.v_heading_pattern = tk.StringVar()
         self.v_disable_heading = tk.BooleanVar(value=False)
         self.v_keep_work = tk.BooleanVar(value=False)
@@ -522,6 +523,11 @@ class BookvoiceApp(tk.Tk):
         self.l_chunk.pack(side="left", padx=(18, 6))
         ttk.Spinbox(
             p_row, from_=500, to=10000, increment=250, textvariable=self.v_chunk_chars, width=7
+        ).pack(side="left")
+        self.l_scene_pause = ttk.Label(p_row)
+        self.l_scene_pause.pack(side="left", padx=(18, 6))
+        ttk.Spinbox(
+            p_row, from_=0, to=10, increment=0.5, textvariable=self.v_scene_pause, width=5
         ).pack(side="left")
 
         self.l_heading = ttk.Label(o)
@@ -801,6 +807,7 @@ class BookvoiceApp(tk.Tk):
         self.b_clear_cover.configure(text=self._t("btn_clear"))
         self.l_parallel.configure(text=self._t("parallel_label"))
         self.l_chunk.configure(text=self._t("chunk_label"))
+        self.l_scene_pause.configure(text=self._t("scene_pause_label"))
         self.l_heading.configure(text=self._t("heading_label"))
         self.chk_disable_heading.configure(text=self._t("chk_disable_heading"))
         self.chk_keep_work.configure(text=self._t("chk_keep_work"))
@@ -903,6 +910,7 @@ class BookvoiceApp(tk.Tk):
         self.v_cover.set("")
         self.v_parallel.set("3")
         self.v_chunk_chars.set("2500")
+        self.v_scene_pause.set("2")
         self.v_heading_pattern.set("")
         self.v_disable_heading.set(False)
         self.v_keep_work.set(False)
@@ -1151,6 +1159,12 @@ class BookvoiceApp(tk.Tk):
         chunk_chars = int(self.v_chunk_chars.get().strip() or "2500")
         if parallel <= 0 or chunk_chars <= 0:
             raise ValueError("Parallel and chunk size must be positive integers")
+        try:
+            scene_pause = float(self.v_scene_pause.get().strip().replace(",", ".") or "2")
+        except ValueError:
+            raise ValueError(self._t("err_scene_pause")) from None
+        if not 0 <= scene_pause <= 30:
+            raise ValueError(self._t("err_scene_pause"))
 
         pattern = self._heading_regex()
         out_raw = self.v_output.get().strip().strip('"')
@@ -1169,6 +1183,7 @@ class BookvoiceApp(tk.Tk):
             "cover": cover_path,
             "parallel": parallel,
             "chunk_chars": chunk_chars,
+            "scene_pause": scene_pause,
             "heading_pattern": pattern,
             "heading_raw": (
                 ""
@@ -1228,6 +1243,7 @@ class BookvoiceApp(tk.Tk):
                     chunk_chars=params["chunk_chars"],
                     parallel=params["parallel"],
                     normalize=params["normalize"],
+                    pause_scene_break=params["scene_pause"],
                     keep_work=params["keep_work"],
                 )
                 tracker = progress.ProgressTracker(
@@ -1586,6 +1602,7 @@ class BookvoiceApp(tk.Tk):
                 only=params["only_raw"],
                 chunk_chars=params["chunk_chars"],
                 parallel=params["parallel"],
+                scene_pause=params["scene_pause"],
                 no_normalize=not params["normalize"],
                 no_m4b=params["mode"] == "mp3_only",
                 cover=str(params["cover"].resolve()) if params["cover"] else None,

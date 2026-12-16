@@ -162,3 +162,65 @@ def test_render_chapter_skips_spoken_title_when_unannounced(
     dst = asyncio.run(pipeline.render_chapter(book, chapter, out_dir, work_dir, opts))
     assert dst.name == "01 - Wprowadzenie.mp3"
     assert synthesised == ["Tom Clancy\nDla Wandy"]
+
+
+def test_render_chapter_inserts_long_pause_at_scene_breaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from bookvoice.epub import Book, Chapter
+    from bookvoice.text import SCENE_BREAK
+
+    chapter = Chapter(
+        index=1,
+        title="Rozdział 1",
+        paragraphs=("Kraków, noc.", "Deszcz.", SCENE_BREAK, "Moskwa, rano."),
+    )
+    book = Book(title="T", author="A", language="pl", chapters=(chapter,))
+    synthesised: list[str] = []
+    sequence: list[str] = []
+    silences: dict[str, float] = {}
+
+    async def fake_synthesize_all(jobs, **_kwargs):
+        for text, dst in jobs:
+            synthesised.append(text)
+            dst.write_bytes(b"mp3")
+
+    def fake_make_silence(dst: Path, seconds: float) -> Path:
+        silences[dst.name] = seconds
+        return dst
+
+    def fake_concat_mp3(files, dst: Path, **_kwargs) -> None:
+        sequence.extend(f.name for f in files)
+        dst.write_bytes(b"final")
+
+    monkeypatch.setattr("bookvoice.pipeline.synthesize_all", fake_synthesize_all)
+    monkeypatch.setattr("bookvoice.pipeline.audio.make_silence", fake_make_silence)
+    monkeypatch.setattr("bookvoice.pipeline.audio.concat_mp3", fake_concat_mp3)
+    monkeypatch.setattr("bookvoice.pipeline.tag_mp3", lambda *_a, **_kw: None)
+
+    out_dir = tmp_path / "out"
+    work_dir = out_dir / ".work"
+    work_dir.mkdir(parents=True)
+    opts = pipeline.ConvertOptions(voice="pl-PL-MarekNeural", pause_scene_break=2.5)
+
+    asyncio.run(pipeline.render_chapter(book, chapter, out_dir, work_dir, opts))
+    # Scenes never share a TTS chunk, even when they would fit together.
+    assert synthesised == ["Rozdział 1.", "Kraków, noc.\nDeszcz.", "Moskwa, rano."]
+    assert sequence == [
+        "0000.mp3",
+        "pause_title.mp3",
+        "0001.mp3",
+        "pause_scene_2.5.mp3",
+        "0002.mp3",
+        "pause_end.mp3",
+    ]
+    assert silences["pause_scene_2.5.mp3"] == 2.5
+
+
+def test_cli_scene_pause_validation(sample_epub: Path) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["convert", str(sample_epub), "--scene-pause", "-1"])
+    args = cli.build_parser().parse_args(["convert", str(sample_epub), "--scene-pause", "3"])
+    assert args.scene_pause == 3.0
