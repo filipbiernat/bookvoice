@@ -247,7 +247,7 @@ def test_parse_epub_merges_multiple_leading_front_matter_sections(
         "Dla Wandy",
         "Motto książki.",
     )
-    assert book.chapters[1].spoken_title == "Rozdział 1. Start."
+    assert book.chapters[1].spoken_title == "Rozdział pierwszy. Start."
 
 
 def test_parse_epub_keeps_all_untitled_chapters_separate(tmp_path: Path, epub_files: dict) -> None:

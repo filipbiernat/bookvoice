@@ -40,6 +40,26 @@ def test_spoken_title() -> None:
     assert spoken_title("Ending...") == "Ending."
 
 
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Rozdział 1 - Sierotka", "Rozdział pierwszy. Sierotka."),
+        ("Rozdział 29 - wraca ostatni", "Rozdział dwudziesty dziewiąty. wraca ostatni."),
+        ("Rozdział IV", "Rozdział czwarty."),
+        ("Rozdział 100", "Rozdział setny."),
+        ("Rozdział 103", "Rozdział sto trzeci."),
+        ("Tom 2", "Tom drugi."),
+        ("Część 3 - Finał", "Część trzecia. Finał."),
+        ("Część 29", "Część dwudziesta dziewiąta."),
+        ("Księga II", "Księga druga."),
+        ("Księga 103", "Księga sto trzecia."),
+        ("Rozdział 0", "Rozdział 0."),
+    ],
+)
+def test_spoken_title_expands_polish_ordinals(title: str, expected: str) -> None:
+    assert spoken_title(title) == expected
+
+
 def test_split_long_text_prefers_sentence_boundaries() -> None:
     text = "One two three. Four five six! Seven eight nine?"
     assert split_long_text(text, 20) == ["One two three.", "Four five six!", "Seven eight nine?"]

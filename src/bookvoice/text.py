@@ -22,6 +22,72 @@ _SENTENCE_END = re.compile(r"[.!?…][\"'”»)\]]*\s")
 _FORBIDDEN_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _MAX_FILENAME_LENGTH = 120
 
+_PL_HEADING_NUMBER = re.compile(r"^(rozdział|tom|część|księga)\s+(\d+|[ivxlcdm]+)$", re.IGNORECASE)
+_PL_FEMININE_HEADINGS = frozenset({"część", "księga"})
+_ROMAN_RE = re.compile(
+    r"^(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$",
+    re.IGNORECASE,
+)
+_ROMAN_VALUES = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+_PL_ORD_UNITS = (
+    "",
+    "pierwszy",
+    "drugi",
+    "trzeci",
+    "czwarty",
+    "piąty",
+    "szósty",
+    "siódmy",
+    "ósmy",
+    "dziewiąty",
+    "dziesiąty",
+    "jedenasty",
+    "dwunasty",
+    "trzynasty",
+    "czternasty",
+    "piętnasty",
+    "szesnasty",
+    "siedemnasty",
+    "osiemnasty",
+    "dziewiętnasty",
+)
+_PL_ORD_TENS = (
+    "",
+    "",
+    "dwudziesty",
+    "trzydziesty",
+    "czterdziesty",
+    "pięćdziesiąty",
+    "sześćdziesiąty",
+    "siedemdziesiąty",
+    "osiemdziesiąty",
+    "dziewięćdziesiąty",
+)
+_PL_CARD_HUNDREDS = (
+    "",
+    "sto",
+    "dwieście",
+    "trzysta",
+    "czterysta",
+    "pięćset",
+    "sześćset",
+    "siedemset",
+    "osiemset",
+    "dziewięćset",
+)
+_PL_ORD_HUNDREDS = (
+    "",
+    "setny",
+    "dwusetny",
+    "trzysetny",
+    "czterysetny",
+    "pięćsetny",
+    "sześćsetny",
+    "siedemsetny",
+    "osiemsetny",
+    "dziewięćsetny",
+)
+
 
 def normalize_whitespace(text: str) -> str:
     """Collapse all whitespace (including non-breaking spaces) to single spaces."""
@@ -45,11 +111,60 @@ def format_heading(lines: Iterable[str], pattern: re.Pattern[str] | None = None)
     return title
 
 
+def _parse_heading_number(token: str) -> int | None:
+    if token.isdigit():
+        value = int(token)
+        return value if 1 <= value <= 999 else None
+    if not token or not _ROMAN_RE.match(token):
+        return None
+    total = 0
+    prev = 0
+    for ch in reversed(token.upper()):
+        val = _ROMAN_VALUES[ch]
+        total += -val if val < prev else val
+        prev = val
+    return total if 1 <= total <= 999 else None
+
+
+def _pl_ordinal(number: int, *, feminine: bool = False) -> str:
+    """Spell out a Polish ordinal number (1-999) in masculine or feminine nominative."""
+    hundreds, rest = divmod(number, 100)
+    parts: list[str] = []
+    if hundreds:
+        parts.append(_PL_ORD_HUNDREDS[hundreds] if rest == 0 else _PL_CARD_HUNDREDS[hundreds])
+    if 0 < rest < 20:
+        parts.append(_PL_ORD_UNITS[rest])
+    elif rest >= 20:
+        tens, units = divmod(rest, 10)
+        parts.append(_PL_ORD_TENS[tens])
+        if units:
+            parts.append(_PL_ORD_UNITS[units])
+    if feminine:
+        # Only ordinal components inflect (cardinal hundreds stay unchanged).
+        start = 1 if hundreds and rest else 0
+        for i in range(start, len(parts)):
+            parts[i] = "trzecia" if parts[i] == "trzeci" else parts[i][:-1] + "a"
+    return " ".join(parts)
+
+
+def _expand_polish_heading(segment: str) -> str:
+    """Spell out Polish chapter/part numbers so TTS picks the right grammatical gender."""
+    match = _PL_HEADING_NUMBER.match(segment)
+    if match is None:
+        return segment
+    label, raw_num = match.group(1), match.group(2)
+    number = _parse_heading_number(raw_num)
+    if number is None:
+        return segment
+    feminine = label.lower() in _PL_FEMININE_HEADINGS
+    return f"{label} {_pl_ordinal(number, feminine=feminine)}"
+
+
 def spoken_title(title: str) -> str:
     """Turn a display title into a sentence-like string read aloud by the TTS voice."""
     sentences = []
     for segment in title.split(" - "):
-        segment = segment.strip().rstrip(".")
+        segment = _expand_polish_heading(segment.strip().rstrip("."))
         if segment:
             sentences.append(segment if segment[-1] in "?!…" else segment + ".")
     return " ".join(sentences)

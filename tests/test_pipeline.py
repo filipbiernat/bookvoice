@@ -207,7 +207,7 @@ def test_render_chapter_inserts_long_pause_at_scene_breaks(
 
     asyncio.run(pipeline.render_chapter(book, chapter, out_dir, work_dir, opts))
     # Scenes never share a TTS chunk, even when they would fit together.
-    assert synthesised == ["Rozdział 1.", "Kraków, noc.\nDeszcz.", "Moskwa, rano."]
+    assert synthesised == ["Rozdział pierwszy.", "Kraków, noc.\nDeszcz.", "Moskwa, rano."]
     assert sequence == [
         "0000.mp3",
         "pause_title.mp3",
